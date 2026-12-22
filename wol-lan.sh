@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Discover IPv4 devices on a directly connected LAN and send Wake-on-LAN.
-# Linux dependencies: bash 4+, iproute2, nmap, python3; sudo (optional).
+# Linux dependencies: bash 4.4+, iproute2, nmap, python3; sudo (optional).
 # Optional name discovery: avahi-resolve-address and nmblookup.
 # Support accidental invocation with sh, even on systems where sh is dash.
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
@@ -54,7 +54,7 @@ check_dependencies() {
   fi
   command -v nmap >/dev/null 2>&1 || required_missing+=(nmap)
   if ! command -v python3 >/dev/null 2>&1 ||
-     ! python3 -c 'import sys, ipaddress, json, socket, concurrent.futures; assert sys.version_info >= (3, 7)' >/dev/null 2>&1; then
+     ! python3 -I -c 'import sys, ipaddress, json, socket, concurrent.futures; assert sys.version_info >= (3, 7)' >/dev/null 2>&1; then
     required_missing+=(python3)
   fi
   if ((install_optional)); then
@@ -230,13 +230,13 @@ trap 'exit 143' TERM
 # Show all interfaces, but only allow selection of an active IPv4 broadcast LAN.
 # A route lookup is local; it sends no traffic to the lookup address.
 if [[ -z $iface ]]; then
-  default_iface=$(ip -j -4 route get 1.1.1.1 2>/dev/null | python3 -c '
+  default_iface=$(ip -j -4 route get 1.1.1.1 2>/dev/null | python3 -I -c '
 import json,sys
 try: print(json.load(sys.stdin)[0]["dev"])
 except (ValueError, IndexError, KeyError): sys.exit(1)
 ') || default_iface=''
   ip -j -4 addr show > "$tmp/interfaces.json" || die 'Could not enumerate interfaces.'
-  python3 - "$tmp/interfaces.json" <<'PYIF' > "$tmp/interfaces.tsv"
+  python3 -I - "$tmp/interfaces.json" <<'PYIF' > "$tmp/interfaces.tsv"
 import ipaddress, json, sys
 for dev in json.load(open(sys.argv[1])):
     name = dev["ifname"]
@@ -309,7 +309,7 @@ fi
 ip -j -4 addr show dev "$iface" > "$tmp/addr.json" || die "Unknown interface: $iface"
 ip -j -4 route show default dev "$iface" > "$tmp/routes.json"
 # Determine the directly connected subnet and directed broadcast address.
-network_info=$(python3 - "$tmp/addr.json" "$tmp/routes.json" <<'PY'
+network_info=$(python3 -I - "$tmp/addr.json" "$tmp/routes.json" <<'PY'
 import ipaddress, json, sys
 try:
     dev = json.load(open(sys.argv[1]))[0]
@@ -356,7 +356,7 @@ fi
 # Keep Nmap XML intact but display only scan progress, not every host report.
 printf 'Scanning %s...\n' "$subnet"
 : > "$tmp/scan.xml"
-if ! "${scan[@]}" -v --stats-every 1s -oX "$tmp/scan.xml" "$subnet" | python3 -u -c '
+if ! "${scan[@]}" -v --stats-every 1s -oX "$tmp/scan.xml" "$subnet" | python3 -I -u -c '
 import re, sys
 tty = sys.stdout.isatty()
 for line in sys.stdin:
@@ -388,7 +388,7 @@ ip -j -4 neigh show dev "$iface" > "$tmp/neigh.json" || printf '[]\n' > "$tmp/ne
 # when known). This reduces accidental reuse on a different LAN.
 cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/wol-lan"
 mkdir -p -- "$cache_dir"
-python3 - "$tmp" "$cache_dir" "$iface" "$subnet" "$gateway" "$local_ip" "$no_names" <<'PY'
+python3 -I - "$tmp" "$cache_dir" "$iface" "$subnet" "$gateway" "$local_ip" "$no_names" <<'PY'
 import hashlib, ipaddress, json, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import xml.etree.ElementTree as ET
@@ -417,13 +417,6 @@ for n in read_json(tmp / "neigh.json", []):
     if valid_mac(mac):
         neighbors[n.get("dst")] = mac
 
-# Use a stable key even when the gateway's MAC is temporarily unavailable.
-# A known gateway-MAC change invalidates old records for this key.
-key = hashlib.sha256(f"{iface}|{subnet}|{gateway}".encode()).hexdigest()[:24]
-cache_file = cache_dir / f"{key}.json"
-stored = read_json(cache_file, {})
-if not isinstance(stored, dict):
-    stored = {}
 # Recover complete hosts even if Nmap was interrupted and XML is truncated.
 scanned_hosts = []
 try:
@@ -441,9 +434,24 @@ for h in scanned_hosts:
     if addresses.get("ipv4") == gateway and valid_mac(candidate):
         gateway_mac = candidate
         break
+# One cache file per gateway MAC, so two LANs with the same addressing do not
+# overwrite each other. Without a known gateway MAC, use the address-only key.
+def cache_path(*parts):
+    return cache_dir / (hashlib.sha256("|".join(parts).encode()).hexdigest()[:24] + ".json")
+
+legacy_file = cache_path(iface, subnet, gateway)
+cache_file = cache_path(iface, subnet, gateway, gateway_mac) if gateway_mac else legacy_file
+stored = read_json(cache_file, {})
+if gateway_mac and not cache_file.exists():
+    # Reuse a cache written by the earlier version only if it is for this gateway.
+    legacy = read_json(legacy_file, {})
+    if isinstance(legacy, dict) and legacy.get("gateway_mac") == gateway_mac:
+        stored = legacy
+if not isinstance(stored, dict):
+    stored = {}
 old_gateway_mac = stored.get("gateway_mac", "")
 old = stored.get("devices", {})
-if not isinstance(old, dict) or (gateway_mac and old_gateway_mac and gateway_mac != old_gateway_mac):
+if not isinstance(old, dict):
     old = {}
 
 records = {}
@@ -460,6 +468,7 @@ for mac, record in old.items():
         continue
 
 unknown = []
+seen = {}  # MAC -> addresses that answered in this scan
 for h in scanned_hosts:
     if h.find("status") is None or h.find("status").get("state") != "up":
         continue
@@ -477,12 +486,20 @@ for h in scanned_hosts:
     name = clean_name(host.get("name", "-") if host is not None else "-")
     vendor = clean_name(mac_node.get("vendor", "-") if mac_node is not None else "-")
     if valid_mac(mac):
+        seen.setdefault(mac, []).append(ip)
         prev = records.get(mac, {})
         records[mac] = {"ip": ip, "name": name if name != "-" else prev.get("name", "-"),
                         "vendor": vendor if vendor != "-" else prev.get("vendor", "-"),
                         "status": "online"}
     else:
         unknown.append({"ip": ip, "name": name, "vendor": vendor, "status": "no MAC"})
+
+shared = {mac: addrs for mac, addrs in seen.items() if len(addrs) > 1}
+for mac, addrs in shared.items():
+    print(f"Warning: {mac} answered for {', '.join(addrs)} (proxy ARP, repeater or multi-IP host); "
+          f"only {addrs[-1]} is listed.", file=sys.stderr)
+if shared:
+    (tmp / "warnings").touch()
 
 # Separate all name lookups from Nmap so slow DNS cannot block discovery.
 # Each command is limited to two seconds, with 24 devices looked up in parallel.
@@ -496,7 +513,7 @@ def lookup_name(record):
     ip = record["ip"]
     if getent:
         try:
-            p = subprocess.run([getent, "hosts", ip], capture_output=True, text=True, timeout=2)
+            p = subprocess.run([getent, "hosts", ip], capture_output=True, text=True, errors="replace", timeout=2)
             if p.returncode == 0:
                 for line in p.stdout.splitlines():
                     fields = line.split()
@@ -508,7 +525,7 @@ def lookup_name(record):
             pass
     if avahi:
         try:
-            p = subprocess.run([avahi, "-4", ip], capture_output=True, text=True, timeout=2)
+            p = subprocess.run([avahi, "-4", ip], capture_output=True, text=True, errors="replace", timeout=2)
             if p.returncode == 0:
                 fields = p.stdout.strip().split(None, 1)
                 if len(fields) == 2 and fields[0] == ip:
@@ -519,7 +536,7 @@ def lookup_name(record):
             pass
     if nmblookup:
         try:
-            p = subprocess.run([nmblookup, "-A", ip], capture_output=True, text=True, timeout=2)
+            p = subprocess.run([nmblookup, "-A", ip], capture_output=True, text=True, errors="replace", timeout=2)
             if p.returncode == 0:
                 for line in p.stdout.splitlines():
                     # <00> UNIQUE is normally the workstation's NetBIOS name.
@@ -583,7 +600,7 @@ show_devices() {
 }
 
 send_wol() {
-  python3 - "$local_ip" "$broadcast" "$dry_run" "$@" <<'PY'
+  python3 -I - "$local_ip" "$broadcast" "$dry_run" "$@" <<'PY'
 import re, socket, sys
 source, broadcast, dry, *macs = sys.argv[1:]
 failed = False
@@ -693,7 +710,7 @@ PYMENU
 
 use_tui=0
 if (( ! plain )) && [[ -t 0 && -t 1 && ${TERM:-dumb} != dumb ]]; then
-  if python3 -c 'import curses' >/dev/null 2>&1; then use_tui=1; fi
+  if python3 -I -c 'import curses' >/dev/null 2>&1; then use_tui=1; fi
 fi
 
 pause_menu() {
@@ -708,7 +725,7 @@ pause_menu() {
 # then a unique cached match (which may be stale).
 resolve_ip() {
   local target=$1 target_mac
-  if ! python3 - "$target" "$subnet" "$local_ip" <<'PYIP'
+  if ! python3 -I - "$target" "$subnet" "$local_ip" <<'PYIP'
 import ipaddress, sys
 try:
     ip = ipaddress.IPv4Address(sys.argv[1])
@@ -740,7 +757,7 @@ PYIP
   printf 'Looking up %s...\n' "$target" >&2
   : > "$tmp/target.xml"
   if "${scan[@]}" --host-timeout 4s -oX "$tmp/target.xml" "$target" > /dev/null 2>&1; then
-    target_mac=$(python3 - "$tmp/target.xml" "$target" <<'PYMAC'
+    target_mac=$(python3 -I - "$tmp/target.xml" "$target" <<'PYMAC'
 import re,sys,xml.etree.ElementTree as ET
 try:
     for host in ET.parse(sys.argv[1]).getroot().findall("host"):
@@ -768,10 +785,15 @@ PYMAC
   return 1
 }
 
-if (( ! use_tui )); then show_devices; fi
+if (( ! use_tui )); then
+  show_devices
+elif [[ -e $tmp/warnings ]]; then
+  printf 'Press Enter to open the device list...'
+  read -r _ || true
+fi
 while true; do
   if ((use_tui)); then
-    if python3 "$tmp/menu.py" "$tmp/devices.tsv" "$tmp/action"; then
+    if python3 -I "$tmp/menu.py" "$tmp/devices.tsv" "$tmp/action"; then
       selection=$(cat "$tmp/action")
     else
       use_tui=0

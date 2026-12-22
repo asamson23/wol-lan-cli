@@ -32,7 +32,7 @@ Run as your normal user. The script uses `sudo` or `doas` when available for pri
 
 ## Dependencies
 
-- Bash 4 or newer
+- Bash 4.4 or newer
 - iproute2 (with JSON output support)
 - Nmap
 - Python 3.7 or newer
@@ -118,7 +118,9 @@ The device cache is stored in `~/.cache/wol-lan/` (or under `$XDG_CACHE_HOME` if
 - **cached:** The device was previously discovered; its current state is unknown.
 - **no MAC:** The device was detected but its MAC address is unavailable.
 
-The cache is separated by network interface and subnet, with gateway information used to reduce accidental reuse on a different LAN.
+The cache is separated by network interface, subnet, gateway address and gateway MAC address, so networks that use the same addressing keep separate caches. If there is no gateway or its MAC is unknown, the cache is shared by interface, subnet and gateway address.
+
+If one MAC address answers for several IP addresses (for example with proxy ARP or some repeaters), only one entry is listed and the script prints a warning.
 
 If you enter an IPv4 address manually, the script checks current scan results, attempts a targeted discovery scan if needed, and can fall back to a unique cached MAC address. Cached IP-to-MAC associations may be stale if DHCP assignments change.
 
@@ -140,4 +142,8 @@ If you enter an IPv4 address manually, the script checks current scan results, a
 
 ## Testing
 
-The script has undergone Bash syntax validation and simulated tests for network discovery, cache handling, dependency installation, terminal navigation, and manual IP/MAC selection. Actual wake-up depends on the target hardware and network configuration.
+Changes are checked with Bash syntax validation, ShellCheck and runs against simulated `ip` and `nmap` output. These tests are not included in the repository. Actual wake-up depends on the target hardware and network configuration.
+
+## License
+
+[MIT](LICENSE)
