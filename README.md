@@ -28,13 +28,13 @@ bash wol-lan.sh
 
 Alternatively, download [wol-lan.sh](https://github.com/asamson23/wol-lan-cli/blob/main/wol-lan.sh) and run it with Bash.
 
-Run as your normal user. The script uses `sudo` or `doas` when available for privileged ARP discovery and approved dependency installation. Without elevated privileges, discovery may be less complete.
+Run as your normal user. Administrator authorization is mandatory: the script automatically requests `sudo` or `doas` authentication at startup and exits if authorization is denied or unavailable. ARP discovery and system package installation run with elevated privileges; the interactive interface, hostname lookups and device cache remain under your normal user account. Running as root also works.
 
 ### Launch from a file manager
 
 The repository script is executable. In Dolphin (KDE Plasma) or another file manager, right-click `wol-lan.sh` and choose **Run Executable** (the exact wording depends on the file manager). If your downloaded copy is not executable, use its file properties to allow execution or run `chmod +x wol-lan.sh` once.
 
-When launched from a graphical desktop without a terminal, the script attempts to open an available terminal emulator (including Konsole, GNOME Terminal and others). It waits for Enter before closing the new window, even if the script reports an error. Running it from an existing terminal, or with piped input, retains normal behaviour.
+When launched from a graphical desktop without a terminal, the script attempts to open an available terminal emulator (including Konsole, GNOME Terminal and others), then requests administrator authorization if needed. It waits for Enter before closing the new window, even if the script reports an error. Running it from an existing terminal, or with piped input, retains normal behaviour.
 
 You can also explicitly request a new terminal with `./wol-lan.sh --terminal`.
 
@@ -144,7 +144,7 @@ If you enter an IPv4 address manually, the script checks current scan results, a
 
 ## Troubleshooting
 
-- **No devices found:** Check that the selected interface is connected to the correct network. Client isolation, VLANs and restricted discovery privileges may prevent discovery.
+- **No devices found:** Check that the selected interface is connected to the correct network. Client isolation and VLANs may prevent discovery. Administrator authorization is required before scanning.
 - **Hostname lookups are slow:** Use `--no-names` for faster IP/MAC discovery, or install optional lookup tools.
 - **A device will not wake:** Check the target's WoL support and power-state settings, confirm the MAC address, and ensure the network permits broadcast traffic.
 - **Arrow keys do not work:** Use `--plain` for the numbered menu.

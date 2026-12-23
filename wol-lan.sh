@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Discover IPv4 devices on a directly connected LAN and send Wake-on-LAN.
-# Linux dependencies: bash 4.4+, iproute2, nmap, python3; sudo (optional).
+# Linux dependencies: bash 4.4+, iproute2, nmap, python3; sudo or doas (unless running as root).
 # Optional name discovery: avahi-resolve-address and nmblookup.
 # Support accidental invocation with sh, even on systems where sh is dash.
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
@@ -20,8 +20,9 @@ Usage: wol-lan.sh [-i INTERFACE] [--dry-run] [--no-names] [--plain] [--install-o
   --terminal            Open a new graphical terminal window.
   -h, --help             Show this help.
 
-Run as your normal user. Missing required tools trigger an install prompt.
-If sudo is available, it is used for ARP discovery and approved installs.
+Administrator authorization is required. Run as your normal user;
+the script requests sudo or doas automatically before discovery or installs.
+Missing required tools trigger an install prompt.
 Previously discovered MACs are cached per network.
 EOF
 }
@@ -107,6 +108,21 @@ while (($#)); do
     *) die "Unknown option: $1" ;;
   esac
 done
+# Authenticate before checking dependencies or discovering the network.
+# Elevate only the commands that need it, not the UI, cache or Python code.
+declare -a admin_prefix=()
+if (( EUID != 0 )); then
+  if command -v sudo >/dev/null 2>&1; then
+    sudo -v || die 'Administrator authorization denied or cancelled.'
+    admin_prefix=(sudo)
+  elif command -v doas >/dev/null 2>&1; then
+    doas true || die 'Administrator authorization denied or cancelled.'
+    admin_prefix=(doas)
+  else
+    die 'Administrator access is required. Install sudo or doas, or run as root.'
+  fi
+fi
+
 # Only print anything if tools are missing. Check iproute2 functionality,
 # since a BusyBox ip command may exist without JSON output support.
 declare -a required_missing=() optional_missing=()
@@ -244,17 +260,8 @@ install_dependencies() {
       ;;
   esac
 
-  if [[ $manager != nix-shell && $manager != guix && $manager != rpm-ostree ]] && (( EUID != 0 )); then
-    if command -v sudo >/dev/null 2>&1; then
-      privilege=(sudo)
-    elif command -v doas >/dev/null 2>&1; then
-      privilege=(doas)
-    else
-      printf 'Administrator privileges required. Run this as root, then restart the script:\n  ' >&2
-      printf '%q ' "${installer[@]}" "${packages[@]}" >&2
-      printf '\n' >&2
-      if (( ${#required_missing[@]} )); then return 1; else return 0; fi
-    fi
+  if [[ $manager != nix-shell && $manager != guix && $manager != rpm-ostree ]]; then
+    privilege=("${admin_prefix[@]}")
   fi
 
   printf 'Install using %s? [y/N] ' "$manager"
@@ -404,18 +411,8 @@ if ((count > 4096)); then
   [[ $answer =~ ^[yY]([eE][sS])?$ ]] || exit 0
 fi
 
-# Root can discover devices via ARP even if their firewalls block ping.
-scan=(nmap -sn -n -PR -e "$iface")
-if (( EUID != 0 )); then
-  if command -v sudo >/dev/null && sudo -v; then
-    scan=(sudo "${scan[@]}")
-  elif command -v doas >/dev/null && doas true; then
-    scan=(doas "${scan[@]}")
-  else
-    printf 'Running without elevated privileges; discovery may miss devices or MAC addresses.\n' >&2
-    scan=(nmap -sn -n -e "$iface")
-  fi
-fi
+# Always use privileged ARP discovery; never fall back to an unprivileged scan.
+scan=("${admin_prefix[@]}" nmap -sn -n -PR -e "$iface")
 
 # Keep Nmap XML intact but display only scan progress, not every host report.
 printf 'Scanning %s...\n' "$subnet"
