@@ -30,6 +30,14 @@ Alternatively, download [wol-lan.sh](https://github.com/asamson23/wol-lan-cli/bl
 
 Run as your normal user. The script uses `sudo` or `doas` when available for privileged ARP discovery and approved dependency installation. Without elevated privileges, discovery may be less complete.
 
+### Launch from a file manager
+
+The repository script is executable. In Dolphin (KDE Plasma) or another file manager, right-click `wol-lan.sh` and choose **Run Executable** (the exact wording depends on the file manager). If your downloaded copy is not executable, use its file properties to allow execution or run `chmod +x wol-lan.sh` once.
+
+When launched from a graphical desktop without a terminal, the script attempts to open an available terminal emulator (including Konsole, GNOME Terminal and others). It waits for Enter before closing the new window, even if the script reports an error. Running it from an existing terminal, or with piped input, retains normal behaviour.
+
+You can also explicitly request a new terminal with `./wol-lan.sh --terminal`.
+
 ## Dependencies
 
 - Bash 4.4 or newer
@@ -75,7 +83,7 @@ Package-manager handling has been simulated for Debian, Fedora and Arch; compati
 ## Usage
 
 ```text
-Usage: wol-lan.sh [-i INTERFACE] [--dry-run] [--no-names] [--plain] [--install-optional]
+Usage: wol-lan.sh [-i INTERFACE] [--dry-run] [--no-names] [--plain] [--install-optional] [--terminal]
 ```
 
 | Option | Description |
@@ -85,6 +93,7 @@ Usage: wol-lan.sh [-i INTERFACE] [--dry-run] [--no-names] [--plain] [--install-o
 | `--no-names` | Skip new hostname lookups and retain cached names. |
 | `--plain` | Use the numbered menu instead of the arrow-key interface. |
 | `--install-optional` | Offer to install missing optional hostname lookup tools. |
+| `--terminal` | Open a new graphical terminal and wait before closing. |
 | `-h`, `--help` | Show command-line help. |
 
 For example:

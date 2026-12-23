@@ -10,13 +10,14 @@ umask 077
 
 usage() {
   cat <<'EOF'
-Usage: wol-lan.sh [-i INTERFACE] [--dry-run] [--no-names] [--plain] [--install-optional]
+Usage: wol-lan.sh [-i INTERFACE] [--dry-run] [--no-names] [--plain] [--install-optional] [--terminal]
   -i, --interface IFACE  Scan the specified network interface.
                          Without -i, show an interactive interface menu.
   --dry-run             Show which packets would be sent, without sending.
   --no-names            Skip new hostname lookups; keep cached names.
   --plain               Use the numbered menu instead of the arrow-key menu.
   --install-optional    Also offer missing mDNS and NetBIOS lookup tools.
+  --terminal            Open a new graphical terminal window.
   -h, --help             Show this help.
 
 Run as your normal user. Missing required tools trigger an install prompt.
@@ -26,6 +27,69 @@ EOF
 }
 
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+# A desktop file manager usually starts executables with no controlling TTY
+# and /dev/null (or a closed descriptor) as stdin. Leave redirected/piped
+# terminal use alone. The explicit option is useful for custom launchers.
+launch_terminal() {
+  local script_path terminal wrapper
+  local -a candidates=() command_line=()
+  script_path=$(readlink -f -- "$0") || die 'Could not resolve script path.'
+  wrapper='
+    export WOL_LAN_IN_TERMINAL=1
+    bash "$@"
+    result=$?
+    if ((result != 0)); then printf "\nScript exited with status %s.\n" "$result"; fi
+    printf "\nPress Enter to close this terminal..."
+    IFS= read -r _ || true
+    exit 0
+  '
+  command_line=(bash -c "$wrapper" wol-lan "$script_path" "$@")
+
+  # Prefer the desktop's configured default when available, then KDE/GNOME
+  # and other common terminal emulators. Arguments are passed as an array.
+  candidates=(xdg-terminal-exec)
+  case "${XDG_CURRENT_DESKTOP:-}:${DESKTOP_SESSION:-}" in
+    *KDE*|*kde*|*plasma*) candidates+=(konsole) ;;
+    *GNOME*|*gnome*) candidates+=(gnome-terminal kgx) ;;
+    *XFCE*|*xfce*) candidates+=(xfce4-terminal) ;;
+    *MATE*|*mate*) candidates+=(mate-terminal) ;;
+  esac
+  candidates+=(konsole gnome-terminal kgx xfce4-terminal mate-terminal
+               x-terminal-emulator xterm alacritty kitty foot wezterm ghostty)
+  for terminal in "${candidates[@]}"; do
+    command -v "$terminal" >/dev/null 2>&1 || continue
+    case "$terminal" in
+      xdg-terminal-exec) "$terminal" "${command_line[@]}" && return 0 ;;
+      gnome-terminal|kgx) "$terminal" -- "${command_line[@]}" && return 0 ;;
+      xfce4-terminal|mate-terminal) "$terminal" -x "${command_line[@]}" && return 0 ;;
+      kitty|foot) "$terminal" "${command_line[@]}" && return 0 ;;
+      wezterm) "$terminal" start -- "${command_line[@]}" && return 0 ;;
+      *) "$terminal" -e "${command_line[@]}" && return 0 ;;
+    esac
+  done
+  die 'No working graphical terminal found. Open a terminal and run: bash wol-lan.sh'
+}
+
+# Explicit --terminal is consumed here, so the child does not relaunch.
+force_terminal=0
+declare -a launch_args=()
+for arg in "$@"; do
+  if [[ $arg == --terminal ]]; then
+    force_terminal=1
+  else
+    launch_args+=("$arg")
+  fi
+done
+set -- "${launch_args[@]}"
+if [[ ${WOL_LAN_IN_TERMINAL:-0} != 1 ]] &&
+   { ((force_terminal)) ||
+     { [[ ! -t 0 && ! -t 1 && ! -t 2 ]] &&
+       [[ -n ${DISPLAY:-} || -n ${WAYLAND_DISPLAY:-} ]] &&
+       [[ /proc/self/fd/0 -ef /dev/null || ! -e /proc/self/fd/0 ]]; }; }; then
+  launch_terminal "$@"
+  exit 0
+fi
+
 original_args=("$@")
 iface=''
 dry_run=0
